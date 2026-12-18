@@ -7,6 +7,8 @@ Sada PowerShell skriptů pro samostatný provoz serveru WSUS (Windows Server Upd
 | Skript | Popis |
 |---|---|
 | [Approve-NeededWsusUpdate](Approve-NeededWsusUpdate/doc/README.md) | Schválí k instalaci jen neschválené aktualizace, které aspoň jeden počítač hlásí jako potřebné nebo neúspěšné. |
+| [Export-WsusServerConfiguration](Export-WsusServerConfiguration/doc/README.md) | Vyexportuje ze stávajícího serveru produkty, klasifikace, skupiny a režim zařazování počítačů (vstup pro Install-WsusServer). |
+| [Install-WsusServer](Install-WsusServer/doc/README.md) | Nainstaluje a nastaví nový server WSUS (Windows Server 2022, WID) podle exportované konfigurace; opakované spuštění nic nezmění. |
 
 ## Požadavky
 
