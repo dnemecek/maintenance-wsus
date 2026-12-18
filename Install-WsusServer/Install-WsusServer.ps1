@@ -53,13 +53,15 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ContentDir,
-    [string]$ConfigPath = (Join-Path $PSScriptRoot 'config'),
+    [string]$ConfigPath,
     [ValidateSet('Client', 'Server')][string]$TargetingMode = 'Client',
     [ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')][string]$SyncTimeUtc = '02:00',
     [switch]$StartSync
 )
 
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 nema $PSScriptRoot ve vychozich hodnotach parametru, vychozi cesta se doplni az zde.
+if (-not $ConfigPath) { $ConfigPath = Join-Path $PSScriptRoot 'config' }
 # Ukazatel prubehu (Install-WindowsFeature, Invoke-WebRequest) nejde presmerovat a rusil by JSON na stdout.
 $ProgressPreference = 'SilentlyContinue'
 
