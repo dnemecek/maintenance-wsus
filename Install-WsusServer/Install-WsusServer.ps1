@@ -43,12 +43,13 @@
     Nazev: Install-WsusServer.ps1
     Autor: David Nemecek
     Vytvoreno: 2026-12-18
-    Verze: 1.0
+    Verze: 1.1
     Mantinely: bezi lokalne na novem serveru jako spravce; Windows Server 2022, WID; ceska i anglicka
                lokalizace (vse podle ID); nemeni IP, GPO ani Nginx; nevytvari indexy SUSDB (sada maintenance-wsus).
     Kontrola: logs\main.log, logs\detail_<cas>_<PID>.log; stdout = JSON; navratovy kod 0 = bez chyby, 1 = chyba.
     Historie zmen:
       1.0  2026-12-18  Vytvoreni podle postupu nasazeni WSUS (zelena louka).
+      1.1  2026-12-18  Sdilene funkce (Add-Log, ConvertTo-Ascii, Write-RunLog) z ps-common, submodul common/.
 #>
 [CmdletBinding()]
 param(
@@ -67,44 +68,13 @@ $ProgressPreference = 'SilentlyContinue'
 
 #region Logovani
 $script:LogFolder = Join-Path $PSScriptRoot 'logs'
-$script:Clock = [System.Diagnostics.Stopwatch]::StartNew()
+$script:StartTime = Get-Date
 $script:Invariant = [System.Globalization.CultureInfo]::InvariantCulture
 $script:MainLog = Join-Path $script:LogFolder 'main.log'
 $script:DetailLog = Join-Path $script:LogFolder ('detail_{0}_{1}.log' -f (Get-Date).ToString('yyyyMMdd_HHmmss', $script:Invariant), $PID)
 # Technicke konstanty (zadavatel je nemeni).
 $script:WSUSUTIL = Join-Path $env:ProgramFiles 'Update Services\Tools\WsusUtil.exe'
 $script:CATEGORY_SYNC_TIMEOUT_MINUTES = 120
-
-function ConvertTo-Ascii {
-    <#
-    .SYNOPSIS
-        Prevede text na ASCII: odstrani diakritiku, ostatni ne-ASCII znaky nahradi otaznikem.
-    .NOTES
-        Mantinely: nazvy z ceske lokalizace obsahuji diakritiku; logy a JSON jen ASCII (ansible_ready).
-        Kontrola: 'Vsechny pocitace' s diakritikou -> 'Vsechny pocitace'.
-    #>
-    param([string]$Text)
-    return ($Text.Normalize([System.Text.NormalizationForm]::FormD) -replace '\p{Mn}', '' -replace '[^\x20-\x7E]', '?')
-}
-
-function Add-Log {
-    <#
-    .SYNOPSIS
-        Zapise radek do detailniho logu, s -Main i do hlavniho. Na stdout nepise nic.
-    .NOTES
-        Mantinely: format [YYYY-MM-DD HH:mm:ss.fff] (+n.nnn) [LEVEL] Message; ASCII; stdout vyhrazen pro JSON.
-        Kontrola: radek je v souboru logu.
-    #>
-    param(
-        [Parameter(Mandatory = $true)][string]$Message,
-        [ValidateSet('INFO', 'WARNING', 'ERROR', 'FATAL')][string]$Level = 'INFO',
-        [switch]$Main
-    )
-    $time = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff', $script:Invariant)
-    $line = ConvertTo-Ascii ('[{0}] (+{1}) [{2}] {3}' -f $time, $script:Clock.Elapsed.TotalSeconds.ToString('0.000', $script:Invariant), $Level, $Message)
-    if ($Main) { Add-Content -LiteralPath $script:MainLog -Value $line -Encoding ASCII }
-    Add-Content -LiteralPath $script:DetailLog -Value $line -Encoding ASCII
-}
 
 function Read-IdList {
     <#
@@ -139,8 +109,13 @@ $Reboot = $false
 $Warnings = 0
 . {
     try {
+        # Sdilene funkce z ps-common (submodul common/).
+        foreach ($Module in 'Add-Log', 'ConvertTo-Ascii', 'Write-RunLog') { . (Join-Path $PSScriptRoot ('common\{0}.ps1' -f $Module)) }
+        $PSDefaultParameterValues['Write-RunLog:MainLog'] = $script:MainLog
+        $PSDefaultParameterValues['Write-RunLog:DetailLog'] = $script:DetailLog
+        $PSDefaultParameterValues['Write-RunLog:StartTime'] = $script:StartTime
         New-Item -ItemType Directory -Path $script:LogFolder -Force | Out-Null
-        Add-Log ('Start. ContentDir: {0}, ConfigPath: {1}, SyncTimeUtc: {2}' -f $ContentDir, $ConfigPath, $SyncTimeUtc) -Main
+        Write-RunLog ('Start. ContentDir: {0}, ConfigPath: {1}, SyncTimeUtc: {2}' -f $ContentDir, $ConfigPath, $SyncTimeUtc) -Main
         # Vstupy se nactou pred prvni zmenou: chybejici nebo vadny soubor nic nezmeni.
         $Products = Read-IdList 'products.txt'
         $Classifications = Read-IdList 'classifications.txt'
@@ -154,11 +129,11 @@ $Warnings = 0
             if (-not $Result.Success) { throw 'Install-WindowsFeature UpdateServices failed' }
             $Changed = $true
             if ($Result.RestartNeeded -eq 'Yes') { $Reboot = $true }
-            Add-Log 'Role UpdateServices installed' -Main
+            Write-RunLog 'Role UpdateServices installed' -Main
         }
         Import-Module UpdateServices
         $Wsus = $null
-        try { $Wsus = Get-WsusServer } catch { Add-Log ('WSUS not configured yet: {0}' -f $_.Exception.Message) }
+        try { $Wsus = Get-WsusServer } catch { Write-RunLog ('WSUS not configured yet: {0}' -f $_.Exception.Message) }
         if (-not $Wsus) {
             New-Item -ItemType Directory -Path $ContentDir -Force | Out-Null
             # Pri Stop by kazdy radek stderr nativniho programu ukoncil beh pred kontrolou navratoveho kodu.
@@ -169,7 +144,7 @@ $Warnings = 0
             if ($Rc -ne 0) { throw ('wsusutil postinstall exit {0}: {1}' -f $Rc, ($Out -replace '\s+', ' ')) }
             $Changed = $true
             $Wsus = Get-WsusServer
-            Add-Log 'wsusutil postinstall done' -Main
+            Write-RunLog 'wsusutil postinstall done' -Main
         }
         # Typ vyctu je dostupny az po Import-Module UpdateServices.
         $Targeting = [Microsoft.UpdateServices.Administration.TargetingMode]$TargetingMode
@@ -190,7 +165,7 @@ $Warnings = 0
             $Config.SetEnabledUpdateLanguages($LangList)
             $Config.Save()
             $Changed = $true
-            Add-Log ('Configuration saved. Changed: {0}; languages fixed: {1}' -f ($Diff -join ','), (-not $LangOk)) -Main
+            Write-RunLog ('Configuration saved. Changed: {0}; languages fixed: {1}' -f ($Diff -join ','), (-not $LangOk)) -Main
         }
 
         # 3. Pravidla automatickeho schvalovani vypnout
@@ -198,7 +173,7 @@ $Warnings = 0
             $Rule.Enabled = $false
             $Rule.Save()
             $Changed = $true
-            Add-Log ('Approval rule {0} disabled' -f $Rule.Id) -Main
+            Write-RunLog ('Approval rule {0} disabled' -f $Rule.Id) -Main
         }
 
         # 4. Kategorie: synchronizace jen kategorii, kdyz server zadne produkty nezna
@@ -208,11 +183,11 @@ $Warnings = 0
         if ($Unknown.Count -or -not $Products.Count) {
             $Subscription.StartSynchronizationForCategoryOnly()
             $Changed = $true
-            Add-Log 'Category-only synchronization started' -Main
+            Write-RunLog 'Category-only synchronization started' -Main
             $Deadline = (Get-Date).AddMinutes($script:CATEGORY_SYNC_TIMEOUT_MINUTES)
             do { Start-Sleep -Seconds 30 } while ($Subscription.GetSynchronizationStatus() -ne 'NotProcessing' -and (Get-Date) -lt $Deadline)
             if ($Subscription.GetSynchronizationStatus() -ne 'NotProcessing') { throw 'Category-only synchronization timed out' }
-            Add-Log ('Category-only synchronization finished ({0} products were unknown)' -f $Unknown.Count) -Main
+            Write-RunLog ('Category-only synchronization finished ({0} products were unknown)' -f $Unknown.Count) -Main
         }
         $ProductsMissing = -not $Products.Count
         if ($ProductsMissing) {
@@ -220,7 +195,7 @@ $Warnings = 0
             $Available = @($Wsus.GetUpdateCategories() | Where-Object { $_.Type -eq 'Product' } | Sort-Object Title | ForEach-Object { '{0} | {1}' -f $_.Id, $_.Title })
             Set-Content -LiteralPath (Join-Path $ConfigPath 'available-products.txt') -Value $Available -Encoding UTF8
             $Warnings++
-            Add-Log ('products.txt is empty: {0} products listed in available-products.txt, products not set' -f $Available.Count) -Level WARNING -Main
+            Write-RunLog ('products.txt is empty: {0} products listed in available-products.txt, products not set' -f $Available.Count) -Level WARNING -Main
             $Products = @($Subscription.GetUpdateCategories() | ForEach-Object { $_.Id })
         }
         $CurrentP = @($Subscription.GetUpdateCategories() | ForEach-Object { $_.Id })
@@ -235,7 +210,7 @@ $Warnings = 0
             $Subscription.SetUpdateClassifications($CColl)
             $Subscription.Save()
             $Changed = $true
-            Add-Log ('Products {0}, classifications {1} saved' -f $PColl.Count, $CColl.Count) -Main
+            Write-RunLog ('Products {0}, classifications {1} saved' -f $PColl.Count, $CColl.Count) -Main
         }
 
         # 5. Skupiny
@@ -243,7 +218,7 @@ $Warnings = 0
         foreach ($Name in @($Groups | Where-Object { $Existing -notcontains $_ })) {
             [void]$Wsus.CreateComputerTargetGroup($Name)
             $Changed = $true
-            Add-Log ('Group created: {0}' -f $Name) -Main
+            Write-RunLog ('Group created: {0}' -f $Name) -Main
         }
 
         # 6. Plan synchronizace (TimeOfDay je UTC)
@@ -255,7 +230,7 @@ $Warnings = 0
             $Subscription.NumberOfSynchronizationsPerDay = 1
             $Subscription.Save()
             $Changed = $true
-            Add-Log ('Sync schedule set: daily {0} UTC' -f $SyncTimeUtc) -Main
+            Write-RunLog ('Sync schedule set: daily {0} UTC' -f $SyncTimeUtc) -Main
         }
 
         # 7. IIS: WsusPool podle best practices, MIME .msu a .wim
@@ -271,37 +246,37 @@ $Warnings = 0
             foreach ($Part in $Key.Split('.')) { $Value = $Value.$Part }
             if ($Value -ne $PoolWanted[$Key]) { Set-ItemProperty -Path $Pool -Name $Key -Value $PoolWanted[$Key]; $PoolChanged = $true }
         }
-        if ($PoolChanged) { Restart-WebAppPool -Name WsusPool; $Changed = $true; Add-Log 'WsusPool settings applied' -Main }
+        if ($PoolChanged) { Restart-WebAppPool -Name WsusPool; $Changed = $true; Write-RunLog 'WsusPool settings applied' -Main }
         # Typy .msu a .wim pridava na web WSUS kumulativni aktualizace; rucni pridani na urovni serveru
         # by po CU vytvorilo duplicitni mimeMap (chyba 500), proto jen kontrola v platne konfiguraci /Content.
         $Site = (Get-Website | Where-Object { $_.bindings.Collection.bindingInformation -match ':8530:' }).Name
         $Static = @(Get-WebConfigurationProperty -PSPath "IIS:\Sites\$Site\Content" -Filter 'system.webServer/staticContent' -Name collection | ForEach-Object { $_.fileExtension })
         foreach ($Ext in @('.msu', '.wim' | Where-Object { $Static -notcontains $_ })) {
             $Warnings++
-            Add-Log ('MIME {0} missing: install latest CU (adds it on WSUS site), do not add on server level' -f $Ext) -Level WARNING -Main
+            Write-RunLog ('MIME {0} missing: install latest CU (adds it on WSUS site), do not add on server level' -f $Ext) -Level WARNING -Main
         }
 
         # 8. Kontrola SelfUpdate (Win7, 2008 R2, 2012 R2): jen varovani
         try { [void](Invoke-WebRequest -Uri 'http://localhost:8530/selfupdate/wuident.cab' -Method Head -UseBasicParsing) }
-        catch { $Warnings++; Add-Log ('SelfUpdate check failed: {0}' -f $_.Exception.Message) -Level WARNING -Main }
+        catch { $Warnings++; Write-RunLog ('SelfUpdate check failed: {0}' -f $_.Exception.Message) -Level WARNING -Main }
 
         # 9. Plna synchronizace na vyzadani
         # Bez vyberu produktu by plna synchronizace stahovala metadata vsech produktu.
         if ($StartSync -and -not $ProductsMissing -and $Subscription.GetSynchronizationStatus() -eq 'NotProcessing') {
             $Subscription.StartSynchronization()
             $Changed = $true
-            Add-Log 'Full synchronization started' -Main
+            Write-RunLog 'Full synchronization started' -Main
         }
         $Msg = 'Done. Changed: {0}, warnings: {1}' -f $Changed, $Warnings
-        Add-Log $Msg -Main
+        Write-RunLog $Msg -Main
     }
     catch {
         $ExitCode = 1
         $Msg = 'Run failed: {0}: {1}' -f $_.Exception.GetType().FullName, $_.Exception.Message
-        try { Add-Log ('{0} | {1}' -f $Msg, ($_.ScriptStackTrace -replace '\r?\n', ' <- ')) -Level FATAL -Main }
+        try { Write-RunLog ('{0} | {1}' -f $Msg, ($_.ScriptStackTrace -replace '\r?\n', ' <- ')) -Level FATAL -Main }
         catch { $Msg = '{0}; logging failed: {1}' -f $Msg, $_.Exception.Message }
     }
 } *> $null
-[ordered]@{ changed = $Changed; reboot_required = $Reboot; msg = (ConvertTo-Ascii $Msg) } | ConvertTo-Json -Compress
+[ordered]@{ changed = $Changed; reboot_required = $Reboot; msg = $(if (Get-Command ConvertTo-Ascii -ErrorAction SilentlyContinue) { ConvertTo-Ascii $Msg } else { $Msg }) } | ConvertTo-Json -Compress
 exit $ExitCode
 #endregion

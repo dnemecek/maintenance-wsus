@@ -18,10 +18,20 @@ Sada PowerShell skriptů pro samostatný provoz serveru WSUS (Windows Server Upd
 ## Stažení
 
 ```
-git clone https://github.com/dnemecek/maintenance-wsus.git
+git clone --recurse-submodules https://github.com/dnemecek/maintenance-wsus.git
+```
+
+Bez `--recurse-submodules` zůstanou složky `common/` prázdné a skripty selžou na chybějících sdílených funkcích. Aktualizace:
+
+```
+git pull && git submodule update --init
 ```
 
 Na server se kopíruje konkrétní verze (tag nebo commit), skripty se nespouštějí přímo z GitHubu.
+
+## Závislosti
+
+- `common/` v každé složce skriptu je submodul [dnemecek/ps-common](https://github.com/dnemecek/ps-common) (Add-Log, ConvertTo-Ascii, Format-ErrorRecord, Write-RunLog).
 
 ## Licence
 
