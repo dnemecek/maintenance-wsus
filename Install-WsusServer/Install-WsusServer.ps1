@@ -12,8 +12,8 @@
     - Vypne vsechna pravidla automatickeho schvalovani (ApplyRule nikdy nevola).
     - Synchronizace jen kategorii (kdyz server produkty ze souboru nezna), pak produkty a klasifikace podle ID
       ze souboru. Kdyz je products.txt prazdny, zapise seznam dostupnych produktu do available-products.txt
-      a produkty nenastavi (vyber dopln a spust znovu). S -SelectProducts se produkty vyberou mysi v okne
-      (Out-GridView) a ulozi do products.txt.
+      a produkty nenastavi (vyber dopln a spust znovu). S -SelectProducts se produkty zaskrtnou v okne
+      (Select-CheckedItem) a ulozi do products.txt.
     - Rezim zarazovani pocitacu (parametr), skupiny z groups.txt (nepovinny).
     - Plan synchronizace 1x denne v zadany cas (UTC).
     - IIS: WsusPool podle WSUS best practices, kontrola typu .msu a .wim (jen varovani).
@@ -38,8 +38,9 @@
     Po nastaveni spusti plnou synchronizaci.
 
 .PARAMETER SelectProducts
-    Interaktivni vyber produktu v okne (Out-GridView, jen server s grafickym rozhranim). Vybrane produkty
-    ulozi do products.txt a nastavi. Bez vyberu (Storno) skonci chybou a vyber produktu nezmeni.
+    Interaktivni vyber produktu v okne se zaskrtavacimi policky a filtrem (jen server s grafickym rozhranim).
+    Aktualni produkty jsou predem zaskrtnute. Zaskrtnute ulozi do products.txt a nastavi. Storno nebo nic
+    nezaskrtnuto skonci chybou a vyber produktu nezmeni.
     Pro GPO a Ansible se nepouziva; tam plati products.txt.
 
 .EXAMPLE
@@ -59,7 +60,7 @@
     Historie zmen:
       1.0  2026-12-18  Vytvoreni podle postupu nasazeni WSUS (zelena louka).
       1.1  2026-12-18  Sdilene funkce (Add-Log, ConvertTo-Ascii, Write-RunLog) z ps-common, submodul common/.
-      1.2  2026-12-18  Prepinac -SelectProducts: vyber produktu mysi (Out-GridView), ulozeni do products.txt.
+      1.2  2026-12-18  Prepinac -SelectProducts: vyber produktu zaskrtnutim v okne (Select-CheckedItem z ps-common), ulozeni do products.txt.
 #>
 [CmdletBinding()]
 param(
@@ -121,7 +122,7 @@ $Warnings = 0
 . {
     try {
         # Sdilene funkce z ps-common (submodul common/).
-        foreach ($Module in 'Add-Log', 'ConvertTo-Ascii', 'Write-RunLog') { . (Join-Path $PSScriptRoot ('common\{0}.ps1' -f $Module)) }
+        foreach ($Module in 'Add-Log', 'ConvertTo-Ascii', 'Select-CheckedItem', 'Write-RunLog') { . (Join-Path $PSScriptRoot ('common\{0}.ps1' -f $Module)) }
         $PSDefaultParameterValues['Write-RunLog:MainLog'] = $script:MainLog
         $PSDefaultParameterValues['Write-RunLog:DetailLog'] = $script:DetailLog
         $PSDefaultParameterValues['Write-RunLog:StartTime'] = $script:StartTime
@@ -201,13 +202,13 @@ $Warnings = 0
             Write-RunLog ('Category-only synchronization finished ({0} products were unknown)' -f $Unknown.Count) -Main
         }
         if ($SelectProducts) {
+            # Aktualni produkty (server i products.txt) jsou v okne predem zaskrtnute.
             $Selected = @($Subscription.GetUpdateCategories() | ForEach-Object { $_.Id }) + $Products
-            $Picked = @($Wsus.GetUpdateCategories() | Where-Object { $_.Type -eq 'Product' } | Sort-Object @{ e = { $Selected -contains $_.Id }; Descending = $true }, Title |
-                Select-Object @{ n = 'Selected'; e = { if ($Selected -contains $_.Id) { 'yes' } else { '' } } }, Title, Id |
-                Out-GridView -Title 'Select WSUS products (Ctrl+click for more), OK. Selection REPLACES the list: keep rows marked yes selected.' -OutputMode Multiple)
-            # Out-GridView neumi predvybrat radky: aktualni produkty jsou nahore se Selected=yes.
-            # Storno nebo prazdny vyber: konec pred zmenou vyberu produktu.
-            if (-not $Picked.Count) { throw 'No product selected in the window; products not changed' }
+            $All = @($Wsus.GetUpdateCategories() | Where-Object { $_.Type -eq 'Product' } | Sort-Object Title)
+            if (-not $All.Count) { throw 'Server knows no products; category synchronization did not deliver any' }
+            $Picked = @(Select-CheckedItem -Item $All -Title 'Select WSUS products (filter at top, check products, OK)' -CheckedKey $Selected)
+            # Storno nebo nic nezaskrtnuto: konec pred zmenou vyberu produktu.
+            if (-not $Picked.Count) { throw 'No product checked in the window; products not changed' }
             $Products = @($Picked | ForEach-Object { [guid]$_.Id })
             Set-Content -LiteralPath (Join-Path $ConfigPath 'products.txt') -Value @($Products | ForEach-Object { $_.ToString() }) -Encoding ASCII
             Write-RunLog ('{0} products selected in the window and written to products.txt' -f $Products.Count) -Main
