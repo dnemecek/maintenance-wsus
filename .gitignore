@@ -16,3 +16,6 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# generovano Install-WsusServer
+Install-WsusServer/config/available-products.txt

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Nainstaluje a nastavi server WSUS (Windows Server 2022, WID) podle konfigurace exportovane ze stavajiciho serveru.
+    Nainstaluje a nastavi novy server WSUS na zelene louce (Windows Server 2022, WID).
 
 .DESCRIPTION
     Cil: novy server WSUS pripraveny ke schvalovani jen potrebnych aktualizaci (Approve-NeededWsusUpdate).
@@ -10,11 +10,13 @@
       DownloadUpdateBinariesAsNeeded=true), bez express souboru; automaticke revize a zamitani expirovanych;
       automaticke schvalovani aktualizaci samotneho WSUS.
     - Vypne vsechna pravidla automatickeho schvalovani (ApplyRule nikdy nevola).
-    - Synchronizace jen kategorii (kdyz server zadne nezna), pak produkty a klasifikace podle ID ze souboru.
-    - Rezim zarazovani pocitacu a skupiny podle souboru.
+    - Synchronizace jen kategorii (kdyz server produkty ze souboru nezna), pak produkty a klasifikace podle ID
+      ze souboru. Kdyz je products.txt prazdny, zapise seznam dostupnych produktu do available-products.txt
+      a produkty nenastavi (vyber dopln a spust znovu).
+    - Rezim zarazovani pocitacu (parametr), skupiny z groups.txt (nepovinny).
     - Plan synchronizace 1x denne v zadany cas (UTC).
     - IIS: WsusPool podle WSUS best practices, kontrola typu .msu a .wim (jen varovani).
-    Vstup vytvori Export-WsusServerConfiguration na stavajicim serveru (slozka config).
+    Vstup: slozka config (classifications.txt predvyplneny, products.txt vyplni spravce, groups.txt nepovinny).
     Vystup je Ansible-ready: logy jen do souboru (anglicky, ASCII), na stdout jen jeden radek
     JSON {changed, reboot_required, msg}.
 
@@ -22,7 +24,11 @@
     Koren obsahu WSUS na datovem disku, napr. D:\WSUS. Slozka se vytvori.
 
 .PARAMETER ConfigPath
-    Slozka se soubory products.txt, classifications.txt, groups.txt, targeting.txt. Vychozi: config vedle skriptu.
+    Slozka se soubory classifications.txt, products.txt (ID, jedno na radek) a nepovinnym groups.txt (nazvy skupin).
+    Vychozi: config vedle skriptu.
+
+.PARAMETER TargetingMode
+    Zarazovani pocitacu do skupin: Client (podle GPO, vychozi) nebo Server (v konzoli).
 
 .PARAMETER SyncTimeUtc
     Cas denni synchronizace v UTC (HH:mm). Vychozi 02:00.
@@ -42,12 +48,13 @@
                lokalizace (vse podle ID); nemeni IP, GPO ani Nginx; nevytvari indexy SUSDB (sada maintenance-wsus).
     Kontrola: logs\main.log, logs\detail_<cas>_<PID>.log; stdout = JSON; navratovy kod 0 = bez chyby, 1 = chyba.
     Historie zmen:
-      1.0  2026-12-18  Vytvoreni podle postupu nasazeni WSUS v2.6.
+      1.0  2026-12-18  Vytvoreni podle postupu nasazeni WSUS (zelena louka).
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$ContentDir,
     [string]$ConfigPath = (Join-Path $PSScriptRoot 'config'),
+    [ValidateSet('Client', 'Server')][string]$TargetingMode = 'Client',
     [ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')][string]$SyncTimeUtc = '02:00',
     [switch]$StartSync
 )
@@ -102,10 +109,12 @@ function Read-IdList {
     .SYNOPSIS
         Nacte ze souboru v ConfigPath neprazdne radky jako Guid.
     .NOTES
-        Mantinely: soubor vytvari Export-WsusServerConfiguration; neplatny Guid zastavi beh pred jakoukoli zmenou vyberu.
+        Mantinely: chybejici soubor = prazdny seznam; neplatny Guid zastavi beh pred jakoukoli zmenou vyberu.
         Kontrola: pocet vracenych Guid = pocet neprazdnych radku.
     #>
     param([string]$Name)
+    $Path = Join-Path $ConfigPath $Name
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
     return @(Get-Content -LiteralPath (Join-Path $ConfigPath $Name) | Where-Object { $_.Trim() } | ForEach-Object { [guid]$_.Trim() })
 }
 
@@ -133,9 +142,9 @@ $Warnings = 0
         # Vstupy se nactou pred prvni zmenou: chybejici nebo vadny soubor nic nezmeni.
         $Products = Read-IdList 'products.txt'
         $Classifications = Read-IdList 'classifications.txt'
-        $Groups = @(Get-Content -LiteralPath (Join-Path $ConfigPath 'groups.txt') -Encoding UTF8 | Where-Object { $_.Trim() })
-        $TargetingText = (Get-Content -LiteralPath (Join-Path $ConfigPath 'targeting.txt') -TotalCount 1).Trim()
-        if ($TargetingText -notin 'Client', 'Server') { throw ('targeting.txt must be Client or Server, got: {0}' -f $TargetingText) }
+        if (-not $Classifications.Count) { throw 'classifications.txt is missing or empty' }
+        $GroupsFile = Join-Path $ConfigPath 'groups.txt'
+        $Groups = @(if (Test-Path -LiteralPath $GroupsFile) { Get-Content -LiteralPath $GroupsFile -Encoding UTF8 | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() } })
 
         # 1. Role a postinstall
         if (-not (Get-WindowsFeature -Name UpdateServices).Installed) {
@@ -161,7 +170,7 @@ $Warnings = 0
             Add-Log 'wsusutil postinstall done' -Main
         }
         # Typ vyctu je dostupny az po Import-Module UpdateServices.
-        $Targeting = [Microsoft.UpdateServices.Administration.TargetingMode]$TargetingText
+        $Targeting = [Microsoft.UpdateServices.Administration.TargetingMode]$TargetingMode
 
         # 2. Konfigurace serveru
         $Config = $Wsus.GetConfiguration()
@@ -194,7 +203,7 @@ $Warnings = 0
         $Subscription = $Wsus.GetSubscription()
         # Produkt neznamy serveru (cerstva instalace): GetUpdateCategory vyhodi vyjimku.
         $Unknown = @($Products | Where-Object { try { [void]$Wsus.GetUpdateCategory($_); $false } catch { $true } })
-        if ($Unknown.Count) {
+        if ($Unknown.Count -or -not $Products.Count) {
             $Subscription.StartSynchronizationForCategoryOnly()
             $Changed = $true
             Add-Log 'Category-only synchronization started' -Main
@@ -202,6 +211,15 @@ $Warnings = 0
             do { Start-Sleep -Seconds 30 } while ($Subscription.GetSynchronizationStatus() -ne 'NotProcessing' -and (Get-Date) -lt $Deadline)
             if ($Subscription.GetSynchronizationStatus() -ne 'NotProcessing') { throw 'Category-only synchronization timed out' }
             Add-Log ('Category-only synchronization finished ({0} products were unknown)' -f $Unknown.Count) -Main
+        }
+        $ProductsMissing = -not $Products.Count
+        if ($ProductsMissing) {
+            # Zelena louka bez vyberu: seznam produktu pro spravce, produkty se nenastavi.
+            $Available = @($Wsus.GetUpdateCategories() | Where-Object { $_.Type -eq 'Product' } | Sort-Object Title | ForEach-Object { '{0} | {1}' -f $_.Id, $_.Title })
+            Set-Content -LiteralPath (Join-Path $ConfigPath 'available-products.txt') -Value $Available -Encoding UTF8
+            $Warnings++
+            Add-Log ('products.txt is empty: {0} products listed in available-products.txt, products not set' -f $Available.Count) -Level WARNING -Main
+            $Products = @($Subscription.GetUpdateCategories() | ForEach-Object { $_.Id })
         }
         $CurrentP = @($Subscription.GetUpdateCategories() | ForEach-Object { $_.Id })
         $CurrentC = @($Subscription.GetUpdateClassifications() | ForEach-Object { $_.Id })
@@ -228,7 +246,8 @@ $Warnings = 0
 
         # 6. Plan synchronizace (TimeOfDay je UTC)
         $Time = [TimeSpan]::ParseExact($SyncTimeUtc, 'hh\:mm', $script:Invariant)
-        if (-not $Subscription.SynchronizeAutomatically -or $Subscription.SynchronizeAutomaticallyTimeOfDay -ne $Time -or $Subscription.NumberOfSynchronizationsPerDay -ne 1) {
+        # Bez vyberu produktu se automaticka synchronizace nezapne (stahovala by metadata vychoziho vyberu).
+        if (-not $ProductsMissing -and (-not $Subscription.SynchronizeAutomatically -or $Subscription.SynchronizeAutomaticallyTimeOfDay -ne $Time -or $Subscription.NumberOfSynchronizationsPerDay -ne 1)) {
             $Subscription.SynchronizeAutomatically = $true
             $Subscription.SynchronizeAutomaticallyTimeOfDay = $Time
             $Subscription.NumberOfSynchronizationsPerDay = 1
@@ -265,7 +284,8 @@ $Warnings = 0
         catch { $Warnings++; Add-Log ('SelfUpdate check failed: {0}' -f $_.Exception.Message) -Level WARNING -Main }
 
         # 9. Plna synchronizace na vyzadani
-        if ($StartSync -and $Subscription.GetSynchronizationStatus() -eq 'NotProcessing') {
+        # Bez vyberu produktu by plna synchronizace stahovala metadata vsech produktu.
+        if ($StartSync -and -not $ProductsMissing -and $Subscription.GetSynchronizationStatus() -eq 'NotProcessing') {
             $Subscription.StartSynchronization()
             $Changed = $true
             Add-Log 'Full synchronization started' -Main
