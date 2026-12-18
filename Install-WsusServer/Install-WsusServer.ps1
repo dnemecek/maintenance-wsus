@@ -12,7 +12,8 @@
     - Vypne vsechna pravidla automatickeho schvalovani (ApplyRule nikdy nevola).
     - Synchronizace jen kategorii (kdyz server produkty ze souboru nezna), pak produkty a klasifikace podle ID
       ze souboru. Kdyz je products.txt prazdny, zapise seznam dostupnych produktu do available-products.txt
-      a produkty nenastavi (vyber dopln a spust znovu).
+      a produkty nenastavi (vyber dopln a spust znovu). S -SelectProducts se produkty vyberou mysi v okne
+      (Out-GridView) a ulozi do products.txt.
     - Rezim zarazovani pocitacu (parametr), skupiny z groups.txt (nepovinny).
     - Plan synchronizace 1x denne v zadany cas (UTC).
     - IIS: WsusPool podle WSUS best practices, kontrola typu .msu a .wim (jen varovani).
@@ -36,20 +37,29 @@
 .PARAMETER StartSync
     Po nastaveni spusti plnou synchronizaci.
 
+.PARAMETER SelectProducts
+    Interaktivni vyber produktu v okne (Out-GridView, jen server s grafickym rozhranim). Vybrane produkty
+    ulozi do products.txt a nastavi. Bez vyberu (Storno) skonci chybou a vyber produktu nezmeni.
+    Pro GPO a Ansible se nepouziva; tam plati products.txt.
+
 .EXAMPLE
     .\Install-WsusServer.cmd -ContentDir D:\WSUS -StartSync
+
+.EXAMPLE
+    .\Install-WsusServer.cmd -ContentDir D:\WSUS -SelectProducts -StartSync
 
 .NOTES
     Nazev: Install-WsusServer.ps1
     Autor: David Nemecek
     Vytvoreno: 2026-12-18
-    Verze: 1.1
+    Verze: 1.2
     Mantinely: bezi lokalne na novem serveru jako spravce; Windows Server 2022, WID; ceska i anglicka
                lokalizace (vse podle ID); nemeni IP, GPO ani Nginx; nevytvari indexy SUSDB (sada maintenance-wsus).
     Kontrola: logs\main.log, logs\detail_<cas>_<PID>.log; stdout = JSON; navratovy kod 0 = bez chyby, 1 = chyba.
     Historie zmen:
       1.0  2026-12-18  Vytvoreni podle postupu nasazeni WSUS (zelena louka).
       1.1  2026-12-18  Sdilene funkce (Add-Log, ConvertTo-Ascii, Write-RunLog) z ps-common, submodul common/.
+      1.2  2026-12-18  Prepinac -SelectProducts: vyber produktu mysi (Out-GridView), ulozeni do products.txt.
 #>
 [CmdletBinding()]
 param(
@@ -57,7 +67,8 @@ param(
     [string]$ConfigPath,
     [ValidateSet('Client', 'Server')][string]$TargetingMode = 'Client',
     [ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')][string]$SyncTimeUtc = '02:00',
-    [switch]$StartSync
+    [switch]$StartSync,
+    [switch]$SelectProducts
 )
 
 $ErrorActionPreference = 'Stop'
@@ -188,6 +199,18 @@ $Warnings = 0
             do { Start-Sleep -Seconds 30 } while ($Subscription.GetSynchronizationStatus() -ne 'NotProcessing' -and (Get-Date) -lt $Deadline)
             if ($Subscription.GetSynchronizationStatus() -ne 'NotProcessing') { throw 'Category-only synchronization timed out' }
             Write-RunLog ('Category-only synchronization finished ({0} products were unknown)' -f $Unknown.Count) -Main
+        }
+        if ($SelectProducts) {
+            $Selected = @($Subscription.GetUpdateCategories() | ForEach-Object { $_.Id }) + $Products
+            $Picked = @($Wsus.GetUpdateCategories() | Where-Object { $_.Type -eq 'Product' } | Sort-Object @{ e = { $Selected -contains $_.Id }; Descending = $true }, Title |
+                Select-Object @{ n = 'Selected'; e = { if ($Selected -contains $_.Id) { 'yes' } else { '' } } }, Title, Id |
+                Out-GridView -Title 'Select WSUS products (Ctrl+click for more), OK. Selection REPLACES the list: keep rows marked yes selected.' -OutputMode Multiple)
+            # Out-GridView neumi predvybrat radky: aktualni produkty jsou nahore se Selected=yes.
+            # Storno nebo prazdny vyber: konec pred zmenou vyberu produktu.
+            if (-not $Picked.Count) { throw 'No product selected in the window; products not changed' }
+            $Products = @($Picked | ForEach-Object { [guid]$_.Id })
+            Set-Content -LiteralPath (Join-Path $ConfigPath 'products.txt') -Value @($Products | ForEach-Object { $_.ToString() }) -Encoding ASCII
+            Write-RunLog ('{0} products selected in the window and written to products.txt' -f $Products.Count) -Main
         }
         $ProductsMissing = -not $Products.Count
         if ($ProductsMissing) {

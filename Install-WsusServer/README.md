@@ -14,7 +14,7 @@ Nainstaluje a nastaví nový server WSUS na zelené louce (Windows Server 2022, 
 
 ## Konfigurace (`config\`)
 - `classifications.txt` – předvyplněno: Critical, Security, Definition Updates, Updates, Update Rollups, Upgrades (ID podle https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ff357803(v=vs.85); ID Upgrades tam uvedeno není, NEOVĚŘENO – neznámé ID zastaví nastavení výběru beze změny).
-- `products.txt` – ID produktů, jedno na řádek. Při prvním běhu prázdné: skript po synchronizaci kategorií zapíše `available-products.txt` (ID | název), produkty nenastaví, plnou synchronizaci nespustí a plán synchronizace nezapne. Vybraná ID zkopírovat do `products.txt` a spustit znovu.
+- `products.txt` – ID produktů, jedno na řádek. Při prvním běhu prázdné: skript po synchronizaci kategorií zapíše `available-products.txt` (ID | název), produkty nenastaví, plnou synchronizaci nespustí a plán synchronizace nezapne. Vybraná ID zkopírovat do `products.txt` a spustit znovu, nebo vybrat myší přepínačem `-SelectProducts`.
 - `groups.txt` – nepovinné, názvy skupin počítačů, jedno na řádek (UTF-8).
 
 ## Prerekvizity
@@ -25,7 +25,11 @@ Nainstaluje a nastaví nový server WSUS na zelené louce (Windows Server 2022, 
 ```powershell
 .\Install-WsusServer.cmd -ContentDir D:\WSUS -StartSync
 ```
-Parametry: `-ContentDir` (povinný), `-ConfigPath` (výchozí `config`), `-TargetingMode` Client|Server (výchozí Client), `-SyncTimeUtc` (výchozí 02:00), `-StartSync`.
+Výběr produktů myší (okno se seznamem, Ctrl+klik pro více, OK; vybrané se uloží do `products.txt`). Výběr v okně **nahrazuje** celý seznam: aktuální produkty jsou nahoře se `Selected = yes` a je třeba je označit znovu. Na prázdném serveru se okno otevře až po synchronizaci kategorií (desítky minut):
+```powershell
+.\Install-WsusServer.cmd -ContentDir D:\WSUS -SelectProducts -StartSync
+```
+Parametry: `-ContentDir` (povinný), `-ConfigPath` (výchozí `config`), `-TargetingMode` Client|Server (výchozí Client), `-SyncTimeUtc` (výchozí 02:00), `-StartSync`, `-SelectProducts` (jen ruční spuštění na serveru s grafickým rozhraním, ne GPO ani Ansible; Storno = chyba, výběr beze změny).
 
 ## Výstup
 Jeden řádek JSON `{changed, reboot_required, msg}`; logy `logs\main.log`, `logs\detail_<čas>_<PID>.log`; návratový kód 0 / 1.
@@ -36,7 +40,9 @@ IP adresa, GPO, Nginx, indexy SUSDB (sada maintenance-wsus), schvalování (Appr
 ## Známá omezení
 - S `-StartSync` vrací changed=true při každém běhu (spuštění synchronizace je změna).
 - Typy .msu a .wim skript nepřidává (přidá je kumulativní aktualizace; ruční přidání na úrovni serveru = duplicita a chyba 500), jen varuje.
-- Synchronizace jen kategorií čeká nejvýš 120 minut; dokud je `products.txt` prázdný, spustí se při každém běhu znovu (changed=true).
+- Synchronizace jen kategorií čeká nejvýš 120 minut; dokud je `products.txt` prázdný, spustí se při každém běhu znovu (changed=true), i před oknem `-SelectProducts`.
+- `-SelectProducts` nefunguje na Server Core (Out-GridView potřebuje grafické rozhraní).
+- Neplatný řádek v `products.txt` zastaví běh dřív, než se okno otevře; opravit ručně.
 
 ## Rollback
 Odinstalace role: `Uninstall-WindowsFeature -Name UpdateServices,UpdateServices-WidDB -IncludeManagementTools`; databáze WID a složka obsahu zůstanou a mažou se ručně.
