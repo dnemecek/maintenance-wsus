@@ -11,6 +11,7 @@ Nainstaluje a nastaví nový server WSUS na zelené louce (Windows Server 2022, 
 - Plán synchronizace 1× denně (UTC).
 - IIS: WsusPool podle WSUS best practices (Queue 2000, Idle 0, Ping vyp., Time 0, Virtual a Private Memory 0).
 - Kontrolu typů .msu a .wim a SelfUpdate (jen varování).
+- Výjimky Microsoft Defender pro `<ContentDir>\WsusContent` a složku databáze WID (zjistí ji z databáze). Automatické výjimky role WSUS podle [Microsoftu](https://learn.microsoft.com/defender-endpoint/configure-server-exclusions-microsoft-defender-antivirus) vedou na výchozí cesty pod `%systemroot%`, jejich umístění bere Microsoft z klíče `HKLM\Software\Microsoft\Update Services\Server\Setup`; zda to pokryje i `ContentDir` na jiném disku, neověřeno. WID stránka neuvádí. Duplicitní výjimka neškodí. Bez Defenderu jen varování.
 
 ## Konfigurace (`config\`)
 - `classifications.txt` – předvyplněno: Critical, Security, Definition Updates, Updates, Update Rollups, Upgrades (ID podle https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ff357803(v=vs.85); ID Upgrades tam uvedeno není, NEOVĚŘENO – neznámé ID zastaví nastavení výběru beze změny).
@@ -43,9 +44,11 @@ IP adresa, GPO, Nginx, indexy SUSDB (sada maintenance-wsus), schvalování (Appr
 - Synchronizace jen kategorií čeká nejvýš 120 minut; dokud je `products.txt` prázdný, spustí se při každém běhu znovu (changed=true), i před oknem `-SelectProducts`.
 - `-SelectProducts` nefunguje na Server Core ani ve vzdálené relaci PowerShellu (okno potřebuje grafické rozhraní; přes RDP funguje).
 - Neplatný řádek v `products.txt` zastaví běh dřív, než se okno otevře; opravit ručně.
+- Výjimky Defenderu: když zásada skrývá výjimky před místními správci (HideExclusionsFromLocalAdmins), skript je nevidí, přidává je při každém běhu a vrací changed=true. Výjimky spravované přes Intune nebo Configuration Manager mohou lokální výjimky přepsat.
+- Při jiném antiviru vedle běžícího Defenderu se výjimky zapíšou jen do Defenderu; v jiném antiviru je nastavit ručně.
 
 ## Rollback
-Odinstalace role: `Uninstall-WindowsFeature -Name UpdateServices,UpdateServices-WidDB -IncludeManagementTools`; databáze WID a složka obsahu zůstanou a mažou se ručně.
+Odinstalace role: `Uninstall-WindowsFeature -Name UpdateServices,UpdateServices-WidDB -IncludeManagementTools`; databáze WID a složka obsahu zůstanou a mažou se ručně. Výjimky Defenderu: `Remove-MpPreference -ExclusionPath <ContentDir>\WsusContent, <složka WID>` (výchozí `C:\Windows\WID\Data`, přesné cesty viz `Defender exclusions added` v main.log).
 
 ## Legenda
 WID – Windows Internal Database; UTC – koordinovaný světový čas; ID – Guid produktu nebo klasifikace, nezávislé na jazyce serveru.

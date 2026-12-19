@@ -17,6 +17,7 @@
     - Rezim zarazovani pocitacu (parametr), skupiny z groups.txt (nepovinny).
     - Plan synchronizace 1x denne v zadany cas (UTC).
     - IIS: WsusPool podle WSUS best practices, kontrola typu .msu a .wim (jen varovani).
+    - Microsoft Defender: vyjimky pro ContentDir\WsusContent a slozku databaze WID (bez Defenderu jen varovani).
     Vstup: slozka config (classifications.txt predvyplneny, products.txt vyplni spravce, groups.txt nepovinny).
     Vystup je Ansible-ready: logy jen do souboru (anglicky, ASCII), na stdout jen jeden radek
     JSON {changed, reboot_required, msg}.
@@ -53,7 +54,7 @@
     Nazev: Install-WsusServer.ps1
     Autor: David Nemecek
     Vytvoreno: 2026-12-18
-    Verze: 1.2
+    Verze: 1.3
     Mantinely: bezi lokalne na novem serveru jako spravce; Windows Server 2022, WID; ceska i anglicka
                lokalizace (vse podle ID); nemeni IP, GPO ani Nginx; nevytvari indexy SUSDB (sada maintenance-wsus).
     Kontrola: logs\main.log, logs\detail_<cas>_<PID>.log; stdout = JSON; navratovy kod 0 = bez chyby, 1 = chyba.
@@ -61,6 +62,7 @@
       1.0  2026-12-18  Vytvoreni podle postupu nasazeni WSUS (zelena louka).
       1.1  2026-12-18  Sdilene funkce (Add-Log, ConvertTo-Ascii, Write-RunLog) z ps-common, submodul common/.
       1.2  2026-12-18  Prepinac -SelectProducts: vyber produktu zaskrtnutim v okne (Select-CheckedItem z ps-common), ulozeni do products.txt.
+      1.3  2026-12-19  Vyjimky Microsoft Defender pro obsah WSUS a databazi WID.
 #>
 [CmdletBinding()]
 param(
@@ -87,6 +89,8 @@ $script:DetailLog = Join-Path $script:LogFolder ('detail_{0}_{1}.log' -f (Get-Da
 # Technicke konstanty (zadavatel je nemeni).
 $script:WSUSUTIL = Join-Path $env:ProgramFiles 'Update Services\Tools\WsusUtil.exe'
 $script:CATEGORY_SYNC_TIMEOUT_MINUTES = 120
+# Databaze WID je dostupna jen pres pojmenovanou rouru (Microsoft, WSUS maintenance guide).
+$script:WID_CONNECTION = 'Server=np:\\.\pipe\MICROSOFT##WID\tsql\query;Database=SUSDB;Integrated Security=True'
 
 function Read-IdList {
     <#
@@ -284,7 +288,40 @@ $Warnings = 0
         try { [void](Invoke-WebRequest -Uri 'http://localhost:8530/selfupdate/wuident.cab' -Method Head -UseBasicParsing) }
         catch { $Warnings++; Write-RunLog ('SelfUpdate check failed: {0}' -f $_.Exception.Message) -Level WARNING -Main }
 
-        # 9. Plna synchronizace na vyzadani
+        # 9. Microsoft Defender: vyjimky pro obsah WSUS a databazi WID. Automaticke vyjimky role WSUS
+        # vedou na vychozi cesty pod %systemroot%, WID neuvadeji (Microsoft Learn, Defender server exclusions).
+        # Slozka databaze se zjisti z WID; kdyz WID neodpovi, nastavi se aspon vyjimka obsahu.
+        $DbFolders = @()
+        try {
+            $Conn = New-Object System.Data.SqlClient.SqlConnection $script:WID_CONNECTION
+            $Conn.Open()
+            try {
+                $Query = $Conn.CreateCommand()
+                $Query.CommandText = 'SELECT physical_name FROM sys.database_files'
+                $Reader = $Query.ExecuteReader()
+                $DbFolders = @(while ($Reader.Read()) { Split-Path -Path $Reader.GetString(0) -Parent })
+                $Reader.Close()
+            }
+            finally { $Conn.Close() }
+        }
+        catch { $Warnings++; Write-RunLog ('WID database folder not found: {0}' -f $_.Exception.Message) -Level WARNING -Main }
+        try {
+            $Wanted = @(@(Join-Path $ContentDir 'WsusContent') + $DbFolders | Sort-Object -Unique)
+            $ExistingExclusions = @((Get-MpPreference).ExclusionPath)
+            $Missing = @($Wanted | Where-Object { $ExistingExclusions -notcontains $_ })
+            if ($Missing.Count) {
+                Add-MpPreference -ExclusionPath $Missing
+                $Changed = $true
+                Write-RunLog ('Defender exclusions added: {0}' -f ($Missing -join ', ')) -Main
+            }
+        }
+        catch {
+            # Bez Defenderu (odinstalovany, sluzba vypnuta): jen varovani, vyjimky nastavit rucne.
+            $Warnings++
+            Write-RunLog ('Defender exclusions not set: {0}' -f $_.Exception.Message) -Level WARNING -Main
+        }
+
+        # 10. Plna synchronizace na vyzadani
         # Bez vyberu produktu by plna synchronizace stahovala metadata vsech produktu.
         if ($StartSync -and -not $ProductsMissing -and $Subscription.GetSynchronizationStatus() -eq 'NotProcessing') {
             $Subscription.StartSynchronization()
