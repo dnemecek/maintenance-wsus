@@ -8,6 +8,7 @@ Sada PowerShell skriptů pro samostatný provoz serveru WSUS (Windows Server Upd
 |---|---|
 | [Approve-NeededWsusUpdate](Approve-NeededWsusUpdate/README.md) | Schválí k instalaci jen neschválené aktualizace, které aspoň jeden počítač hlásí jako potřebné nebo neúspěšné. |
 | [Install-WsusServer](Install-WsusServer/README.md) | Nainstaluje a nastaví nový server WSUS na zelené louce (Windows Server 2022, WID); opakované spuštění nic nezmění. |
+| [Invoke-WsusMaintenance](Invoke-WsusMaintenance/README.md) | Týdenní údržba: záloha SUSDB, indexy, reindex, zamítnutí nahrazených, které nikdo nepotřebuje, Cleanup Wizard. |
 
 ## Požadavky
 
