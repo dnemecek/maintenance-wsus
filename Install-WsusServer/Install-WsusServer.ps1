@@ -18,6 +18,7 @@
     - Plan synchronizace 1x denne v zadany cas (UTC).
     - IIS: WsusPool podle WSUS best practices, kontrola typu .msu a .wim (jen varovani).
     - Microsoft Defender: vyjimky pro ContentDir\WsusContent a slozku databaze WID (bez Defenderu jen varovani).
+    - ClientWebService: limit pozadavku klienta 4 MB (maxReceivedMessageSize, maxBufferSize ve Web.config).
     Vstup: slozka config (classifications.txt predvyplneny, products.txt vyplni spravce, groups.txt nepovinny).
     Vystup je Ansible-ready: logy jen do souboru (anglicky, ASCII), na stdout jen jeden radek
     JSON {changed, reboot_required, msg}.
@@ -54,7 +55,7 @@
     Nazev: Install-WsusServer.ps1
     Autor: David Nemecek
     Vytvoreno: 2026-12-18
-    Verze: 1.3
+    Verze: 1.4
     Mantinely: bezi lokalne na novem serveru jako spravce; Windows Server 2022, WID; ceska i anglicka
                lokalizace (vse podle ID); nemeni IP, GPO ani Nginx; nevytvari indexy SUSDB (sada maintenance-wsus).
     Kontrola: logs\main.log, logs\detail_<cas>_<PID>.log; stdout = JSON; navratovy kod 0 = bez chyby, 1 = chyba.
@@ -63,6 +64,7 @@
       1.1  2026-12-18  Sdilene funkce (Add-Log, ConvertTo-Ascii, Write-RunLog) z ps-common, submodul common/.
       1.2  2026-12-18  Prepinac -SelectProducts: vyber produktu zaskrtnutim v okne (Select-CheckedItem z ps-common), ulozeni do products.txt.
       1.3  2026-12-19  Vyjimky Microsoft Defender pro obsah WSUS a databazi WID.
+      1.4  2026-12-19  ClientWebService: limit pozadavku klienta 4 MB (HTTP 413 nad 1 MB).
 #>
 [CmdletBinding()]
 param(
@@ -90,6 +92,8 @@ $script:DetailLog = Join-Path $script:LogFolder ('detail_{0}_{1}.log' -f (Get-Da
 $script:WSUSUTIL = Join-Path $env:ProgramFiles 'Update Services\Tools\WsusUtil.exe'
 $script:CATEGORY_SYNC_TIMEOUT_MINUTES = 120
 # Databaze WID je dostupna jen pres pojmenovanou rouru (Microsoft, WSUS maintenance guide).
+# Limit pozadavku klienta = vychozi httpRuntime maxRequestLength (4096 KB); vychozi 1 MB vraci klientum HTTP 413.
+$script:CLIENT_MESSAGE_BYTES = 4194304
 $script:WID_CONNECTION = 'Server=np:\\.\pipe\MICROSOFT##WID\tsql\query;Database=SUSDB;Integrated Security=True'
 
 function Read-IdList {
@@ -321,7 +325,53 @@ $Warnings = 0
             Write-RunLog ('Defender exclusions not set: {0}' -f $_.Exception.Message) -Level WARNING -Main
         }
 
-        # 10. Plna synchronizace na vyzadani
+        # 10. ClientWebService: limit velikosti pozadavku klienta. maxReceivedMessageSize a maxBufferSize shodne
+        # (WCF, buffered prenos). Zapis vyzaduje prevzeti vlastnictvi souboru (Microsoft Learn, chyba 80244007);
+        # vlastnikem zustane skupina Administrators. Kodovani a BOM souboru se zachovaji.
+        try {
+            $WebConfig = Join-Path $env:ProgramFiles 'Update Services\WebServices\ClientWebService\Web.config'
+            $Bytes = [IO.File]::ReadAllBytes($WebConfig)
+            $Bom = $Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF
+            $Text = [IO.File]::ReadAllText($WebConfig)
+            # Po elementech (binding): obe hodnoty na vetsi z limitu a stavajiciho maxReceivedMessageSize, aby zustaly shodne;
+            # strop Int32 (maxBufferSize je int). Regex zasahne i element v komentari, to XML nevadi.
+            $Pattern = '<[^>]*\smaxReceivedMessageSize="(\d+)"[^>]*>'
+            $Low = @([regex]::Matches($Text, $Pattern) | Where-Object {
+                $Target = [Math]::Min([Math]::Max([long]$_.Groups[1].Value, $script:CLIENT_MESSAGE_BYTES), [int]::MaxValue)
+                [long]$_.Groups[1].Value -ne $Target -or ($_.Value -match '\smaxBufferSize="(\d+)"' -and [long]$Matches[1] -ne $Target)
+            })
+            if ($Low.Count) {
+                if (-not $Bom -and @($Bytes | Where-Object { $_ -gt 127 }).Count) { throw 'Web.config has non-ASCII characters without BOM' }
+                $New = [regex]::Replace($Text, $Pattern, {
+                    param($Match)
+                    $Target = [Math]::Min([Math]::Max([long]$Match.Groups[1].Value, $script:CLIENT_MESSAGE_BYTES), [int]::MaxValue)
+                    $Match.Value -replace '(\s(maxReceivedMessageSize|maxBufferSize))="\d+"', ('$1="{0}"' -f $Target)
+                })
+                [void][xml]$New
+                $Copy = Join-Path $script:LogFolder ('ClientWebService-Web.config_{0}' -f $script:StartTime.ToString('yyyyMMdd_HHmmss', $script:Invariant))
+                Copy-Item -LiteralPath $WebConfig -Destination $Copy
+                $ErrorActionPreference = 'Continue'
+                $Out = & takeown.exe /f $WebConfig /a 2>&1 | Out-String
+                $Rc = $LASTEXITCODE
+                if (-not $Rc) {
+                    $Out = & icacls.exe $WebConfig /grant '*S-1-5-32-544:(F)' 2>&1 | Out-String
+                    $Rc = $LASTEXITCODE
+                }
+                $ErrorActionPreference = 'Stop'
+                if ($Rc -ne 0) { throw ('takeown/icacls exit {0}: {1}' -f $Rc, ($Out -replace '\s+', ' ')) }
+                [IO.File]::WriteAllText($WebConfig, $New, (New-Object System.Text.UTF8Encoding $Bom))
+                $Changed = $true
+                Write-RunLog ('ClientWebService message limit set to at least {0} B ({1} bindings), copy: {2}' -f $script:CLIENT_MESSAGE_BYTES, $Low.Count, $Copy) -Main
+            }
+            $Runtime = [regex]::Match($Text, '<httpRuntime[^>]*\smaxRequestLength="(\d+)"')
+            if ($Runtime.Success -and [long]$Runtime.Groups[1].Value * 1024 -lt $script:CLIENT_MESSAGE_BYTES) {
+                $Warnings++
+                Write-RunLog ('ClientWebService maxRequestLength {0} KB is below the message limit' -f $Runtime.Groups[1].Value) -Level WARNING -Main
+            }
+        }
+        catch { $Warnings++; Write-RunLog ('ClientWebService message limit not set: {0}' -f $_.Exception.Message) -Level WARNING -Main }
+
+        # 11. Plna synchronizace na vyzadani
         # Bez vyberu produktu by plna synchronizace stahovala metadata vsech produktu.
         if ($StartSync -and -not $ProductsMissing -and $Subscription.GetSynchronizationStatus() -eq 'NotProcessing') {
             $Subscription.StartSynchronization()

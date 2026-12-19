@@ -12,6 +12,7 @@ Nainstaluje a nastaví nový server WSUS na zelené louce (Windows Server 2022, 
 - IIS: WsusPool podle WSUS best practices (Queue 2000, Idle 0, Ping vyp., Time 0, Virtual a Private Memory 0).
 - Kontrolu typů .msu a .wim a SelfUpdate (jen varování).
 - Výjimky Microsoft Defender pro `<ContentDir>\WsusContent` a složku databáze WID (zjistí ji z databáze). Automatické výjimky role WSUS podle [Microsoftu](https://learn.microsoft.com/defender-endpoint/configure-server-exclusions-microsoft-defender-antivirus) vedou na výchozí cesty pod `%systemroot%`, jejich umístění bere Microsoft z klíče `HKLM\Software\Microsoft\Update Services\Server\Setup`; zda to pokryje i `ContentDir` na jiném disku, neověřeno. WID stránka neuvádí. Duplicitní výjimka neškodí. Bez Defenderu jen varování.
+- Limit požadavku klienta na ClientWebService 4 MB: `maxReceivedMessageSize` a `maxBufferSize` ve `Web.config` služby (výchozí 1 MB; větší požadavky klientů dostanou HTTP 413, ověřeno na serveru). Zápis převezme vlastnictví souboru pro skupinu Administrators ([Microsoft](https://learn.microsoft.com/troubleshoot/mem/configmgr/update-management/error-80244007-when-wsus-client-scans-updates)); kopie původního souboru jde do `logs\`. Reverzní proxy před WSUS musí propustit stejnou velikost.
 
 ## Konfigurace (`config\`)
 - `classifications.txt` – předvyplněno: Critical, Security, Definition Updates, Updates, Update Rollups, Upgrades (ID podle https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ff357803(v=vs.85); ID Upgrades tam uvedeno není, NEOVĚŘENO – neznámé ID zastaví nastavení výběru beze změny).
@@ -45,10 +46,11 @@ IP adresa, GPO, Nginx, indexy SUSDB (sada maintenance-wsus), schvalování (Appr
 - `-SelectProducts` nefunguje na Server Core ani ve vzdálené relaci PowerShellu (okno potřebuje grafické rozhraní; přes RDP funguje).
 - Neplatný řádek v `products.txt` zastaví běh dřív, než se okno otevře; opravit ručně.
 - Výjimky Defenderu: když zásada skrývá výjimky před místními správci (HideExclusionsFromLocalAdmins), skript je nevidí, přidává je při každém běhu a vrací changed=true. Výjimky spravované přes Intune nebo Configuration Manager mohou lokální výjimky přepsat.
+- Kumulativní aktualizace může `Web.config` ClientWebService přepsat (neověřeno); po aktualizaci skript spustit znovu.
 - Při jiném antiviru vedle běžícího Defenderu se výjimky zapíšou jen do Defenderu; v jiném antiviru je nastavit ručně.
 
 ## Rollback
-Odinstalace role: `Uninstall-WindowsFeature -Name UpdateServices,UpdateServices-WidDB -IncludeManagementTools`; databáze WID a složka obsahu zůstanou a mažou se ručně. Výjimky Defenderu: `Remove-MpPreference -ExclusionPath <ContentDir>\WsusContent, <složka WID>` (výchozí `C:\Windows\WID\Data`, přesné cesty viz `Defender exclusions added` v main.log).
+Odinstalace role: `Uninstall-WindowsFeature -Name UpdateServices,UpdateServices-WidDB -IncludeManagementTools`; databáze WID a složka obsahu zůstanou a mažou se ručně. Výjimky Defenderu: `Remove-MpPreference -ExclusionPath <ContentDir>\WsusContent, <složka WID>` (výchozí `C:\Windows\WID\Data`, přesné cesty viz `Defender exclusions added` v main.log). Limit ClientWebService: vrátit kopii `logs\ClientWebService-Web.config_<čas>` do `%ProgramFiles%\Update Services\WebServices\ClientWebService\Web.config`. Vlastníkem souboru zůstane skupina Administrators; původní vlastník a oprávnění skript neukládá.
 
 ## Legenda
 WID – Windows Internal Database; UTC – koordinovaný světový čas; ID – Guid produktu nebo klasifikace, nezávislé na jazyce serveru.
