@@ -1,0 +1,9 @@
+[submodule "Approve-NeededWsusUpdate/common"]
+	path = Approve-NeededWsusUpdate/common
+	url = https://github.com/dnemecek/ps-common.git
+[submodule "Install-WsusServer/common"]
+	path = Install-WsusServer/common
+	url = https://github.com/dnemecek/ps-common.git
+[submodule "Invoke-WsusMaintenance/common"]
+	path = Invoke-WsusMaintenance/common
+	url = https://github.com/dnemecek/ps-common.git

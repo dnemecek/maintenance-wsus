@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-16"?>
+<!--
+  Approve-NeededWsusUpdate - Windows Task Scheduler Import
+  Autor: David Nemecek | Prosinec 2026
+
+  Spousti Approve-NeededWsusUpdate.cmd kazdou hodinu pod uctem SYSTEM.
+  Upravte cestu v <Command> a <WorkingDirectory> dle umisteni na serveru.
+
+  Import (PowerShell jako spravce):
+    Register-ScheduledTask -TaskName 'Approve-NeededWsusUpdate' -Xml (Get-Content -LiteralPath '.\Approve-NeededWsusUpdate.xml' -Raw)
+
+  Nebo:
+    Task Scheduler > Import Task > vybrat tento soubor
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Schvali neschvalene aktualizace WSUS, ktere aspon jeden pocitac hlasi jako potrebne nebo neuspesne. Kazdou hodinu, Ansible-ready.</Description>
+    <Author>David Nemecek</Author>
+    <URI>\Approve-NeededWsusUpdate</URI>
+  </RegistrationInfo>
+  <Triggers>
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT1H</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>2026-12-19T00:15:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <DisallowStartOnRemoteAppSession>false</DisallowStartOnRemoteAppSession>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT4H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Scripts\maintenance-wsus\Approve-NeededWsusUpdate\Approve-NeededWsusUpdate.cmd</Command>
+      <WorkingDirectory>C:\Scripts\maintenance-wsus\Approve-NeededWsusUpdate</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
