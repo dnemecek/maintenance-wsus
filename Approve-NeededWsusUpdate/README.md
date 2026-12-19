@@ -6,9 +6,19 @@ Schvaluje na serveru WSUS k instalaci jen neschválené aktualizace, které aspo
 ## Spuštění
 
 - Náhled bez změn: `.\Approve-NeededWsusUpdate.cmd -ListOnly`
-- Ostrý běh: `.\Approve-NeededWsusUpdate.cmd` (naplánovaná úloha, denně, účet SYSTEM)
+- Ostrý běh: `.\Approve-NeededWsusUpdate.cmd` (naplánovaná úloha každou hodinu, účet SYSTEM)
 - Požadavky: server WSUS, modul UpdateServices, místní správce nebo SYSTEM. Na stdout jde jen JSON `{changed, reboot_required, msg}`.
 - Nepodporované: zděděné `-WhatIf` (`$WhatIfPreference`) z volající relace. Náhled je jen `-ListOnly`, launcher běží v čisté relaci `-NoProfile`.
+
+## Naplánovaná úloha
+
+`Approve-NeededWsusUpdate.xml` je úloha Plánovače úloh: každou hodinu, účet SYSTEM, druhá instance úlohy se nespustí, dokud první běží (IgnoreNew), limit 4 hodiny. Cesta v `<Command>` a `<WorkingDirectory>` počítá s repem v `C:\Scripts\maintenance-wsus`; jinde ji upravte. Import (PowerShell jako správce, ve složce skriptu):
+
+```powershell
+Register-ScheduledTask -TaskName 'Approve-NeededWsusUpdate' -Xml (Get-Content -LiteralPath '.\Approve-NeededWsusUpdate.xml' -Raw)
+```
+
+Nebo Plánovač úloh → Importovat úlohu → vybrat soubor.
 
 ## Logy
 
