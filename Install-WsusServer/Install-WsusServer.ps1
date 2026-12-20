@@ -19,6 +19,7 @@
     - IIS: WsusPool podle WSUS best practices, kontrola typu .msu a .wim (jen varovani).
     - Microsoft Defender: vyjimky pro ContentDir\WsusContent a slozku databaze WID (bez Defenderu jen varovani).
     - ClientWebService: limit pozadavku klienta 4 MB (maxReceivedMessageSize, maxBufferSize ve Web.config).
+    - WID: limit pameti (max server memory), vychozi 30 % fyzicke pameti; WsusPool zustava bez limitu.
     Vstup: slozka config (classifications.txt predvyplneny, products.txt vyplni spravce, groups.txt nepovinny).
     Vystup je Ansible-ready: logy jen do souboru (anglicky, ASCII), na stdout jen jeden radek
     JSON {changed, reboot_required, msg}.
@@ -45,6 +46,11 @@
     nezaskrtnuto skonci chybou a vyber produktu nezmeni.
     Pro GPO a Ansible se nepouziva; tam plati products.txt.
 
+.PARAMETER WidMaxMemoryMB
+    Limit pameti WID (max server memory) v MB: 0 = automaticky (vychozi), jinak nejmene 1024.
+    Automaticky = 30 % fyzicke pameti zaokrouhlene na 1024 MB (40 GB -> 12288 MB), nejmene 1024 MB.
+    Zapne show advanced options (pokrocila volba) a ponecha ji zapnutou.
+
 .EXAMPLE
     .\Install-WsusServer.cmd -ContentDir D:\WSUS -StartSync
 
@@ -55,7 +61,7 @@
     Nazev: Install-WsusServer.ps1
     Autor: David Nemecek
     Vytvoreno: 2026-12-18
-    Verze: 1.4
+    Verze: 1.5
     Mantinely: bezi lokalne na novem serveru jako spravce; Windows Server 2022, WID; ceska i anglicka
                lokalizace (vse podle ID); nemeni IP, GPO ani Nginx; nevytvari indexy SUSDB (sada maintenance-wsus).
     Kontrola: logs\main.log, logs\detail_<cas>_<PID>.log; stdout = JSON; navratovy kod 0 = bez chyby, 1 = chyba.
@@ -65,6 +71,7 @@
       1.2  2026-12-18  Prepinac -SelectProducts: vyber produktu zaskrtnutim v okne (Select-CheckedItem z ps-common), ulozeni do products.txt.
       1.3  2026-12-19  Vyjimky Microsoft Defender pro obsah WSUS a databazi WID.
       1.4  2026-12-19  ClientWebService: limit pozadavku klienta 4 MB (HTTP 413 nad 1 MB).
+      1.5  2026-12-20  WID: limit pameti (max server memory), parametr -WidMaxMemoryMB.
 #>
 [CmdletBinding()]
 param(
@@ -73,7 +80,8 @@ param(
     [ValidateSet('Client', 'Server')][string]$TargetingMode = 'Client',
     [ValidatePattern('^([01]\d|2[0-3]):[0-5]\d$')][string]$SyncTimeUtc = '02:00',
     [switch]$StartSync,
-    [switch]$SelectProducts
+    [switch]$SelectProducts,
+    [ValidateScript({ $_ -eq 0 -or $_ -ge 1024 })][int]$WidMaxMemoryMB = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,6 +102,9 @@ $script:CATEGORY_SYNC_TIMEOUT_MINUTES = 120
 # Databaze WID je dostupna jen pres pojmenovanou rouru (Microsoft, WSUS maintenance guide).
 # Limit pozadavku klienta = vychozi httpRuntime maxRequestLength (4096 KB); vychozi 1 MB vraci klientum HTTP 413.
 $script:CLIENT_MESSAGE_BYTES = 4194304
+# Podil fyzicke pameti pro WID; zbytek pro cache WSUS v IIS (Microsoft: ustali se kolem 14 GB) a system.
+$script:WID_MEMORY_SHARE = 0.3
+$script:WID_MEMORY_MIN_MB = 1024
 $script:WID_CONNECTION = 'Server=np:\\.\pipe\MICROSOFT##WID\tsql\query;Database=SUSDB;Integrated Security=True'
 
 function Read-IdList {
@@ -371,7 +382,33 @@ $Warnings = 0
         }
         catch { $Warnings++; Write-RunLog ('ClientWebService message limit not set: {0}' -f $_.Exception.Message) -Level WARNING -Main }
 
-        # 11. Plna synchronizace na vyzadani
+        # 11. WID: limit pameti. WsusPool zustava bez limitu (Microsoft, WSUS best practices: Private Memory Limit 0);
+        # bez limitu WID zabere skoro vsechnu pamet a server stranku je. Nastaveni plati hned, bez restartu.
+        try {
+            $WidTarget = $WidMaxMemoryMB
+            if (-not $WidTarget) {
+                $RamMB = (Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1MB
+                $WidTarget = [int][Math]::Max($script:WID_MEMORY_MIN_MB, [Math]::Round($RamMB * $script:WID_MEMORY_SHARE / 1024) * 1024)
+            }
+            $Conn = New-Object System.Data.SqlClient.SqlConnection $script:WID_CONNECTION
+            $Conn.Open()
+            try {
+                $Query = $Conn.CreateCommand()
+                $Query.CommandText = "SELECT CONVERT(bigint, value_in_use) FROM sys.configurations WHERE name = 'max server memory (MB)'"
+                $WidCurrent = [long]$Query.ExecuteScalar()
+                if ($WidCurrent -ne $WidTarget) {
+                    # $WidTarget je [int], do textu dotazu se dosazuje jen cislo.
+                    $Query.CommandText = "EXEC sp_configure 'show advanced options', 1; RECONFIGURE; EXEC sp_configure 'max server memory (MB)', $WidTarget; RECONFIGURE;"
+                    [void]$Query.ExecuteNonQuery()
+                    $Changed = $true
+                    Write-RunLog ('WID max server memory set: {0} MB (was {1} MB)' -f $WidTarget, $WidCurrent) -Main
+                }
+            }
+            finally { $Conn.Close() }
+        }
+        catch { $Warnings++; Write-RunLog ('WID memory limit not set: {0}' -f $_.Exception.Message) -Level WARNING -Main }
+
+        # 12. Plna synchronizace na vyzadani
         # Bez vyberu produktu by plna synchronizace stahovala metadata vsech produktu.
         if ($StartSync -and -not $ProductsMissing -and $Subscription.GetSynchronizationStatus() -eq 'NotProcessing') {
             $Subscription.StartSynchronization()
