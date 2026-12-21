@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-16"?>
+<!--
+  Invoke-WsusMaintenance - Windows Task Scheduler Import
+  Autor: David Nemecek | Prosinec 2026
+
+  Spousti Invoke-WsusMaintenance.cmd jednou tydne (nedele 05:00) pod uctem SYSTEM.
+  Upravte cestu v <Command>, <WorkingDirectory> a slozku zalohy v <Arguments> dle serveru.
+
+  Import (PowerShell jako spravce):
+    Register-ScheduledTask -TaskName 'Invoke-WsusMaintenance' -Xml (Get-Content -LiteralPath '.\Invoke-WsusMaintenance.xml' -Raw)
+
+  Nebo:
+    Task Scheduler > Import Task > vybrat tento soubor
+-->
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Udrzba WSUS: zaloha SUSDB, indexy, reindex, zamitnuti nepotrebnych nahrazenych, Cleanup Wizard. Jednou tydne, Ansible-ready.</Description>
+    <Author>David Nemecek</Author>
+    <URI>\Invoke-WsusMaintenance</URI>
+  </RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2026-12-20T05:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByWeek>
+        <DaysOfWeek>
+          <Sunday />
+        </DaysOfWeek>
+        <WeeksInterval>1</WeeksInterval>
+      </ScheduleByWeek>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <DisallowStartOnRemoteAppSession>false</DisallowStartOnRemoteAppSession>
+    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT12H</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>C:\Scripts\maintenance-wsus\Invoke-WsusMaintenance\Invoke-WsusMaintenance.cmd</Command>
+      <Arguments>-BackupDir D:\SUSDB-Backup</Arguments>
+      <WorkingDirectory>C:\Scripts\maintenance-wsus\Invoke-WsusMaintenance</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
