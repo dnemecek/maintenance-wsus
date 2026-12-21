@@ -4,7 +4,7 @@ Nainstaluje a nastaví nový server WSUS na zelené louce (Windows Server 2022, 
 
 ## Co nastaví
 - Roli UpdateServices s nástroji, `wsusutil postinstall CONTENT_DIR` (databáze WID zůstává na C:).
-- Jazyky cs a en; soubory lokálně a jen pro schválené aktualizace (HostBinariesOnMicrosoftUpdate=false, DownloadUpdateBinariesAsNeeded=true); bez express souborů; automatické revize, zamítání expirovaných, schvalování aktualizací samotného WSUS.
+- Jazyky cs a en; soubory lokálně a jen pro schválené aktualizace (HostBinariesOnMicrosoftUpdate=false, DownloadUpdateBinariesAsNeeded=true); bez express souborů; automatické revize, zamítání expirovaných, schvalování aktualizací samotného WSUS; úvodní konfigurace označená jako hotová (`OobeInitialized`), takže konzole neotevírá Průvodce konfigurací. Vlastnost v dokumentaci API Microsoftu není, stejně ji nastavuje komunitní modul [UpdateServicesDsc](https://github.com/dsccommunity/UpdateServicesDsc) (ten až po první synchronizaci, skript už před ní).
 - Vypne všechna pravidla automatického schvalování.
 - Synchronizaci jen kategorií, produkty a klasifikace podle ID ze složky `config`.
 - Režim zařazování počítačů (parametr) a skupiny z `config\groups.txt`, pokud existuje.
@@ -47,12 +47,13 @@ IP adresa, GPO, Nginx, indexy SUSDB (sada maintenance-wsus), schvalování (Appr
 - `-SelectProducts` nefunguje na Server Core ani ve vzdálené relaci PowerShellu (okno potřebuje grafické rozhraní; přes RDP funguje).
 - Neplatný řádek v `products.txt` zastaví běh dřív, než se okno otevře; opravit ručně.
 - Výjimky Defenderu: když zásada skrývá výjimky před místními správci (HideExclusionsFromLocalAdmins), skript je nevidí, přidává je při každém běhu a vrací changed=true. Výjimky spravované přes Intune nebo Configuration Manager mohou lokální výjimky přepsat.
+- Konfiguraci serveru (krok 2) nejde uložit, když běží synchronizace nebo server ještě zpracovává předchozí uložení konfigurace, až 3 min ([Microsoft](https://learn.microsoft.com/previous-versions/windows/desktop/ms746984(v=vs.85))); běh pak skončí chybou, spustit znovu po synchronizaci.
 - Kumulativní aktualizace může `Web.config` ClientWebService přepsat (neověřeno); po aktualizaci skript spustit znovu.
 - Limit WID se počítá z celé fyzické paměti; jiné aplikace na serveru ani dynamickou paměť VM nezohlední (zadat `-WidMaxMemoryMB`).
 - Při jiném antiviru vedle běžícího Defenderu se výjimky zapíšou jen do Defenderu; v jiném antiviru je nastavit ručně.
 
 ## Rollback
-Odinstalace role: `Uninstall-WindowsFeature -Name UpdateServices,UpdateServices-WidDB -IncludeManagementTools`; databáze WID a složka obsahu zůstanou a mažou se ručně. Výjimky Defenderu: `Remove-MpPreference -ExclusionPath <ContentDir>\WsusContent, <složka WID>` (výchozí `C:\Windows\WID\Data`, přesné cesty viz `Defender exclusions added` v main.log). Limit ClientWebService: vrátit kopii `logs\ClientWebService-Web.config_<čas>` do `%ProgramFiles%\Update Services\WebServices\ClientWebService\Web.config`. Vlastníkem souboru zůstane skupina Administrators; původní vlastník a oprávnění skript neukládá. Limit WID: `EXEC sp_configure 'max server memory (MB)', 2147483647; RECONFIGURE;` (výchozí, bez limitu), např. v PowerShellu přes `System.Data.SqlClient` na `np:\\.\pipe\MICROSOFT##WID\tsql\query` jako krok 11 skriptu; předchozí hodnota je v main.log (`was … MB`).
+Odinstalace role: `Uninstall-WindowsFeature -Name UpdateServices,UpdateServices-WidDB -IncludeManagementTools`; databáze WID a složka obsahu zůstanou a mažou se ručně. Výjimky Defenderu: `Remove-MpPreference -ExclusionPath <ContentDir>\WsusContent, <složka WID>` (výchozí `C:\Windows\WID\Data`, přesné cesty viz `Defender exclusions added` v main.log). Limit ClientWebService: vrátit kopii `logs\ClientWebService-Web.config_<čas>` do `%ProgramFiles%\Update Services\WebServices\ClientWebService\Web.config`. Vlastníkem souboru zůstane skupina Administrators; původní vlastník a oprávnění skript neukládá. Průvodce konfigurací: `$c = (Get-WsusServer).GetConfiguration(); $c.OobeInitialized = $false; $c.Save()`. Limit WID: `EXEC sp_configure 'max server memory (MB)', 2147483647; RECONFIGURE;` (výchozí, bez limitu), např. v PowerShellu přes `System.Data.SqlClient` na `np:\\.\pipe\MICROSOFT##WID\tsql\query` jako krok 11 skriptu; předchozí hodnota je v main.log (`was … MB`).
 
 ## Legenda
 WID – Windows Internal Database; UTC – koordinovaný světový čas; ID – Guid produktu nebo klasifikace, nezávislé na jazyce serveru.

@@ -8,7 +8,7 @@
     - Role UpdateServices s nastroji, wsusutil postinstall CONTENT_DIR (databaze WID zustava na C:).
     - Jazyky cs, en; soubory lokalne a jen pro schvalene aktualizace (HostBinariesOnMicrosoftUpdate=false,
       DownloadUpdateBinariesAsNeeded=true), bez express souboru; automaticke revize a zamitani expirovanych;
-      automaticke schvalovani aktualizaci samotneho WSUS.
+      automaticke schvalovani aktualizaci samotneho WSUS; uvodni konfigurace oznacena jako hotova (konzole neotevira pruvodce).
     - Vypne vsechna pravidla automatickeho schvalovani (ApplyRule nikdy nevola).
     - Synchronizace jen kategorii (kdyz server produkty ze souboru nezna), pak produkty a klasifikace podle ID
       ze souboru. Kdyz je products.txt prazdny, zapise seznam dostupnych produktu do available-products.txt
@@ -61,7 +61,7 @@
     Nazev: Install-WsusServer.ps1
     Autor: David Nemecek
     Vytvoreno: 2026-12-18
-    Verze: 1.5
+    Verze: 1.6
     Mantinely: bezi lokalne na novem serveru jako spravce; Windows Server 2022, WID; ceska i anglicka
                lokalizace (vse podle ID); nemeni IP, GPO ani Nginx; nevytvari indexy SUSDB (sada maintenance-wsus).
     Kontrola: logs\main.log, logs\detail_<cas>_<PID>.log; stdout = JSON; navratovy kod 0 = bez chyby, 1 = chyba.
@@ -72,6 +72,7 @@
       1.3  2026-12-19  Vyjimky Microsoft Defender pro obsah WSUS a databazi WID.
       1.4  2026-12-19  ClientWebService: limit pozadavku klienta 4 MB (HTTP 413 nad 1 MB).
       1.5  2026-12-20  WID: limit pameti (max server memory), parametr -WidMaxMemoryMB.
+      1.6  2026-12-21  OobeInitialized: konzole po nasazeni neotevira Pruvodce konfiguraci.
 #>
 [CmdletBinding()]
 param(
@@ -185,7 +186,9 @@ $Warnings = 0
         $Langs = @($Config.GetEnabledUpdateLanguages())
         $Wanted = [ordered]@{ HostBinariesOnMicrosoftUpdate = $false; DownloadUpdateBinariesAsNeeded = $true; DownloadExpressPackages = $false
             AutoRefreshUpdateApprovals = $true; AutoRefreshUpdateApprovalsDeclineExpired = $true; AutoApproveWsusInfrastructureUpdates = $true
-            TargetingMode = $Targeting }
+            TargetingMode = $Targeting; OobeInitialized = $true }
+        # OobeInitialized: uvodni konfigurace hotova, konzole pak neotevira Pruvodce konfiguraci. Vlastnost v dokumentaci
+        # API Microsoftu neni; stejne ji nastavuje modul UpdateServicesDsc. Ulozeni behem synchronizace WSUS odmitne.
         $Diff = @($Wanted.Keys | Where-Object { $Config.$_ -ne $Wanted[$_] })
         $LangOk = (-not $Config.AllUpdateLanguagesEnabled) -and $Langs.Count -eq 2 -and $Langs -contains 'cs' -and $Langs -contains 'en'
         if ($Diff.Count -or -not $LangOk) {
